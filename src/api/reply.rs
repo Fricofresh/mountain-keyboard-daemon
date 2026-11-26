@@ -1,3 +1,5 @@
+use super::command::DialSettingsCommand;
+
 #[derive(PartialEq)]
 pub enum ReplyType
 {
@@ -19,14 +21,15 @@ pub struct ReplyPacket
     pub data: [u8; 62]
 }
 
-#[derive(PartialEq, Clone)]
+#[derive(PartialEq, Clone, Debug)]
 pub enum CommandState 
 {
     Idle,
     SendHandshake,
     CheckTimeUpdate,
     SendTimeUpdate,
-    SendVolume
+    SendVolume,
+    SendDialSettings(DialSettingsCommand)
 }
 
 impl ReplyPacket
@@ -55,6 +58,9 @@ impl ReplyPacket
 
 pub struct TimeUpdateReply
 {
+    // The keyboard only sets this when it has no valid time at all, so it is
+    // deliberately not used to decide whether to send a time update
+    #[allow(dead_code)]
     pub needs_update: bool,
     pub update_ack: bool
 }
@@ -128,7 +134,6 @@ impl KeepaliveReply
         {
             let media_dock_present = reply.data[2] == 0x01;
             let display_state = reply.data[4].try_into().unwrap_or(DisplayState::Unknown);
-            println!("{:x} {:#?}", reply.data[4], display_state);
             let num_connected_accessories = reply.data[18];
 
             Ok(KeepaliveReply {
@@ -147,19 +152,33 @@ impl KeepaliveReply
     }
 }
 
-pub fn handle_reply(reply: ReplyPacket, initialised: &mut bool, last_display_state: &mut DisplayState) -> CommandState
+pub fn handle_reply(reply: ReplyPacket, initialised: &mut bool, last_display_state: &mut DisplayState, dial_switched: &mut bool) -> CommandState
 {
     let command_state = match reply.reply_type
     {
         ReplyType::Keepalive => 
         {
             let mut state = CommandState::Idle;
+            // The reply doubles as the keyboard's dial settings, so keep a copy
+            // before parsing consumes it
+            let reply_data = reply.data;
             if let Ok(keepalive) = KeepaliveReply::parse_reply(reply)
             {
+                if keepalive.display_state != *last_display_state
+                {
+                    println!("{:x} {:#?}", reply_data[4], keepalive.display_state);
+                }
                 if !*initialised
                 {
                     *initialised = true;
                     state = CommandState::SendHandshake;
+                }
+                else if !*dial_switched
+                {
+                    // Keyboard has booted up: echo its dial settings back with the
+                    // initial menu switched to the clock so it comes up showing the time
+                    *dial_switched = true;
+                    state = CommandState::SendDialSettings(DialSettingsCommand::from_reply(reply_data));
                 }
                 else
                 {
@@ -188,7 +207,11 @@ pub fn handle_reply(reply: ReplyPacket, initialised: &mut bool, last_display_sta
         ReplyType::TimeUpdate => 
         {
             let mut state = CommandState::Idle;
-            if let Ok(time_update) = TimeUpdateReply::parse_reply(reply) && time_update.needs_update && !time_update.update_ack
+            // A reply with the ack flag set is just the echo of a timestamp we pushed ourselves.
+            // Anything else is the response to a check. The keyboard only sets the needs-update
+            // flag when it has no valid time at all - not when its clock has merely drifted - so
+            // always respond with the current system time to keep it in sync.
+            if let Ok(time_update) = TimeUpdateReply::parse_reply(reply) && !time_update.update_ack
             {
                 state = CommandState::SendTimeUpdate;
             }

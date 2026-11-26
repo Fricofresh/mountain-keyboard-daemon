@@ -5,6 +5,7 @@ use nusb::io::EndpointWrite;
 use nusb::list_devices;
 use nusb::transfer::{Interrupt, Out, In};
 use std::sync::Arc;
+use chrono::{Local, Timelike};
 use tokio::sync::mpsc::{self, Sender, Receiver};
 use tokio::sync::{Mutex, Notify};
 use tokio::task::yield_now;
@@ -148,6 +149,26 @@ async fn keyboard_connected(device_info: DeviceInfo, disconnected: Arc<Notify>,
         }
     );
 
+    let tx_write3 = tx_write2.clone();
+    // Periodic time sync task. The keyboard keeps its own clock and only asks for an
+    // update when it has no valid time at all, never when it has drifted, so it will
+    // slowly fall out of sync with the system time (and with any clock changes such
+    // as NTP corrections or DST). Push the system time to it every minute, aligned to
+    // the wall clock minute boundary so its minutes tick over in step with the system.
+    let time_sync_handle = tokio::spawn(async move 
+        {
+            loop 
+            {
+                // Sleep until the next minute boundary
+                let now = Local::now();
+                let secs_to_minute = 60 - now.second() as u64;
+                tokio::time::sleep(tokio::time::Duration::from_secs(secs_to_minute)).await;
+                tx_write3.send(build_command(TimestampCommand::new(true))).await.unwrap_or_else(|_| println!("Time sync send failed"));
+                yield_now().await;
+            }
+        }
+    );
+
     #[cfg(feature = "pulse")]
     let program_handle = tokio::spawn(run_program(rx, tx_write2, volume_request, volume_rx));
     #[cfg(not(feature = "pulse"))]
@@ -158,6 +179,7 @@ async fn keyboard_connected(device_info: DeviceInfo, disconnected: Arc<Notify>,
     read_handle.abort();
     write_handle.abort();
     keepalive_handle.abort();
+    time_sync_handle.abort();
     program_handle.abort();
 
     println!("Keyboard disconnected");
@@ -167,6 +189,7 @@ async fn read_task(mut endpoint_in: Endpoint<Interrupt, In>, tx: Sender<CommandS
 {
     let mut initialised = false;
     let mut last_display_state = DisplayState::Unknown;
+    let mut dial_switched = false;
     let buffer = endpoint_in.allocate(64);
     // Initial read - weird quirk with keyboard is that there has to always be two open read interrupts for it to respond
     endpoint_in.submit(buffer);
@@ -180,7 +203,7 @@ async fn read_task(mut endpoint_in: Endpoint<Interrupt, In>, tx: Sender<CommandS
             to_send.copy_from_slice(&result.into_vec());
             let reply = api::reply::ReplyPacket::from_buf(&to_send);
 
-            let command_state = handle_reply(reply, &mut initialised, &mut last_display_state);
+            let command_state = handle_reply(reply, &mut initialised, &mut last_display_state, &mut dial_switched);
 
             if command_state != CommandState::Idle
             {
@@ -216,6 +239,7 @@ async fn run_program(mut new_state: Receiver<CommandState>, transmit: Sender<[u8
                 CommandState::SendHandshake => { transmit.send(build_command(HandshakeCommand::new())).await.unwrap(); }
                 CommandState::CheckTimeUpdate => { transmit.send(build_command(TimestampCommand::new(false))).await.unwrap(); }
                 CommandState::SendTimeUpdate => { transmit.send(build_command(TimestampCommand::new(true))).await.unwrap(); }
+                CommandState::SendDialSettings(command) => { transmit.send(build_command(command)).await.unwrap(); }
                 CommandState::SendVolume => 
                 {
                     #[cfg(feature = "pulse")]

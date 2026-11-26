@@ -95,6 +95,49 @@ impl Command for KeepaliveCommand
     fn get_data(&self) -> &[u8; 62] { &[0;62] }
 }
 
+// Initial menu shown by the dial display (and used as its screensaver), from the
+// reverse engineered dial settings layout: 0x10 is the clock
+const DIAL_MENU_CLOCK: u8 = 0x10;
+
+// Positions within the 62 data bytes of a dial settings (0x14) reply
+const DIAL_WRITE_FLAG: usize = 1;      // packet byte 3
+const DIAL_PACKET_TYPE: usize = 2;     // packet byte 4
+const DIAL_LIVE_STATE: usize = 4;      // packet byte 6 - current dial screen, never set by the host
+const DIAL_INITIAL_MENU: usize = 8;    // packet byte 10 - initial menu / screensaver
+
+/// Switches the dial display's initial menu to the clock, so the keyboard comes up
+/// (and idles) showing the time. Built by echoing the keyboard's own dial settings
+/// reply back with the write flags set and the menu byte changed.
+#[derive(PartialEq, Clone, Debug)]
+pub struct DialSettingsCommand
+{
+    data: [u8; 62]
+}
+
+impl DialSettingsCommand
+{
+    pub fn from_reply(reply_data: [u8; 62]) -> DialSettingsCommand
+    {
+        let mut data = reply_data;
+        data[DIAL_WRITE_FLAG] = 0x01;
+        data[DIAL_PACKET_TYPE] = 0x02;
+        // The host never sets the live dial state byte, so clear it to match the
+        // packets the Windows driver sends
+        data[DIAL_LIVE_STATE] = 0x00;
+        data[DIAL_INITIAL_MENU] = DIAL_MENU_CLOCK;
+        DialSettingsCommand { data: data }
+    }
+}
+
+impl Command for DialSettingsCommand
+{
+    fn get_hid_code() -> &'static u8 { &0x11 }
+
+    fn get_op_code() -> &'static u8 { &0x14 }
+
+    fn get_data(&self) -> &[u8; 62] { &self.data }
+}
+
 #[allow(dead_code)]
 pub struct VolumeCommand
 {

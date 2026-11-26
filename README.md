@@ -1,6 +1,12 @@
 # Mountain Keyboard Daemon
 Adds extended support for Mountain Everest keyboard accessories on Linux.
 
+## Disclaimer of this fork
+
+My changes have been made completely by AI. I have no knowledge of Rust but want to fix some bugs and customize it for my setup. Note there could be some bugs in those changes and it is not checked for optimization.
+
+Feel free to copy and modify the code or copy it over to the original repo if you want to use it.
+
 ## Building
 
 Install a Rust development environment for your distro/OS

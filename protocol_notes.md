@@ -31,6 +31,17 @@
 
         * I had a look at a capture of when a macro is triggered and interestingly, instead of the keyboard replying with the FF:AA:FF, it instead replied with the macro string with a 0x02 op. code. It was spread over two replies which might explain the quirk with always needing two interrupts in flight. I need to check what the limit of the macro length is.
         * The fifth byte of the 0x14 data gives the display dial's current state. 0x1n values are related to the clock, 0x2n to profiles, 0x3n to lighting etc. This can be used to drive the state of the daemon.
+        * The 0x14 packet doubles as the dial settings. Cross checked against the Sherpa project's protocol documentation (https://gitlab.com/FransM/Sherpa), the reply is laid out roughly like so (packet byte offsets):
+
+            ```
+                     00 01 02 03 04 05 06 07 08 09 0A
+            keyb:    11 14 00 01 02 ii 00 r  g  b  MM ...
+            ```
+
+            * 05: bitmask of selectable dial menu items (0x01 clock, 0x02 profile, etc, 0xff for all)
+            * 06: current dial screen (what this daemon parses as the display state)
+            * 0A: the initial menu shown when the keyboard boots up, which is also used as the screensaver. 0x00 image, 0x10 clock, 0x30 stopwatch, 0x40 timer, 0x70 volume, 0x80 brightness, 0x90-0xD0 PC info (CPU/GPU/HD/network/RAM), 0xE0 APM
+            * To change a setting, echo the reply back with byte 03 set to 0x01 and byte 04 to 0x02, with the modified field(s). The daemon does this once after connecting to switch the initial menu to the clock (0x10), so the keyboard comes up showing the time. Byte 06 is cleared in the echo as the host never sets the live state byte.
 
     * An initial handshake seems to occur like so:
         
